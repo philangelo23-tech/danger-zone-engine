@@ -73,11 +73,13 @@ def news(sport: str, limit: int = 15) -> list[dict]:
     return items
 
 
-def recent_outs(injuries: list[dict], team: str, hours: int = 24) -> list[dict]:
+def recent_outs(injuries: list[dict], team: str, hours: int = 24, positions: set | None = None) -> list[dict]:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     res = []
     for i in injuries:
         if i.get("team") != team or str(i.get("status", "")).lower() != "out":
+            continue
+        if positions and str(i.get("position") or "").upper() not in positions:
             continue
         try:
             when = datetime.fromisoformat(str(i.get("date")).replace("Z", "+00:00"))

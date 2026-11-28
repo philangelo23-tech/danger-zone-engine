@@ -26,6 +26,8 @@ from .trader import Budget, process
 ODDS_MAX_AGE_MIN = int(os.environ.get("ODDS_MAX_AGE_MIN", "30"))
 ODDS_NEAR_GAME_MIN = int(os.environ.get("ODDS_NEAR_GAME_MIN", "10"))
 HORIZON_H = int(os.environ.get("HORIZON_HOURS", "48"))
+RATING_MAX_GAP = float(os.environ.get("RATING_MAX_GAP", "0.12"))
+KEY_POSITIONS = {"NFL": {"QB"}, "NCAAF": {"QB"}}
 
 
 def log(*a):
@@ -57,6 +59,8 @@ def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict) -> dict | None
         books = ev["ml"].get(team)
         pin = ev["pin"].get(team)
         rat = ratings.get(team)
+        if rat is not None and books is not None and abs(rat - books) > RATING_MAX_GAP:
+            rat = None  # a rating this far from the market is usually stale (QB change, injuries): ignore it
         line_txt = "ML"
     elif m.kind == "Spread":
         opp = ev["away"] if team == ev["home"] else ev["home"]
@@ -165,7 +169,8 @@ def refresh(sheet: Sheet):
     settings = sheet.settings()
     state = sheet.load_state()
     overrides = sheet.overrides()
-    k = kalshi_from_env(settings["env"])
+    k = kalshi_from_env(settings["env"])          # account + orders (DEMO or PRODUCTION)
+    data = KalshiClient(env="PRODUCTION")         # prices always from the real exchange (public data)
     odds_key = os.environ.get("ODDS_API_KEY", "")
     coef, wm, max_adj = settings["fee_coef"], settings["w_market"], settings["max_adj"]
     weights = settings["signals"]
@@ -183,7 +188,7 @@ def refresh(sheet: Sheet):
         markets = []
         for st in cfg["series"]:
             try:
-                for mk in k.open_markets(st):
+                for mk in data.open_markets(st):
                     markets.append((st, mk))
             except KalshiError as e:
                 state[f"series_error:{st}"] = f"{e.status} {e.code}"
@@ -257,7 +262,8 @@ def refresh(sheet: Sheet):
             if m.team:
                 other = m.event["away"] if m.team == m.event["home"] else m.event["home"]
                 opp = other if side == "YES" else m.team  # the team this contract bets against
-                if espn.recent_outs(injuries.get(opp, []), opp):
+                if KEY_POSITIONS.get(sport) and espn.recent_outs(injuries.get(opp, []), opp,
+                                                                 positions=KEY_POSITIONS[sport]):
                     sig.append("injury_news")
             if adj:
                 sig.append("analyst")
@@ -340,7 +346,7 @@ def refresh(sheet: Sheet):
         except KalshiError as e:
             errors.append(f"fills: {e}")
     try:
-        settle(sheet, k, state, now)
+        settle(sheet, data, state, now)
     except KalshiError as e:
         errors.append(f"settle: {e}")
     try:
@@ -430,8 +436,7 @@ def prune_state(state: dict, now: datetime):
 
 
 def discover(sheet: Sheet):
-    settings = sheet.settings()
-    k = kalshi_from_env(settings["env"])
+    k = KalshiClient(env="PRODUCTION")
     found = {}
     for s in k.series_list(category="Sports"):
         t = s.get("ticker", "")

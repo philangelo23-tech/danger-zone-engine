@@ -111,7 +111,9 @@ class Sheet:
     def save_state(self, state: dict, keep_days: int = 4):
         now = datetime.now(PT)
         rows = []
-        for k, v in state.items():
+        ladder = ("last:", "start:", "open:")
+        ordered = sorted(state.items(), key=lambda kv: kv[0].startswith(ladder))  # bookkeeping keys first
+        for k, v in ordered:
             if isinstance(v, (dict, list)):
                 v = json.dumps(v, separators=(",", ":"))
             rows.append([k, "'" + str(v), pt_str(now)])  # leading ' keeps it text (no date/number parsing)

@@ -78,6 +78,7 @@ class FakeKalshi:
 def test_one_cycle(monkeypatch):
     sh = FakeSheet()
     monkeypatch.setattr(run, "kalshi_from_env", lambda env: FakeKalshi())
+    monkeypatch.setattr(run, "KalshiClient", lambda env="PRODUCTION": FakeKalshi())
     ev = [{"id": "e1", "home": "Buffalo Bills", "away": "Kansas City Chiefs", "start": START.isoformat(),
            "ml": {"Buffalo Bills": 0.56, "Kansas City Chiefs": 0.44}, "ml_n": 6,
            "ml_spread": {"Buffalo Bills": 0.01, "Kansas City Chiefs": 0.01},
