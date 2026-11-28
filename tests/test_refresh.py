@@ -61,6 +61,15 @@ class FakeSheet:
     def repair_charts(self):
         pass
 
+    def read_today(self):
+        return {}
+
+    def write_today(self, rows, heads, boxes):
+        self.today = (rows, heads, boxes)
+
+    def delete_rows(self, title, rows):
+        pass
+
     def write_status(self, **kv):
         self.status.update(kv)
 
@@ -92,4 +101,6 @@ def test_one_cycle(monkeypatch):
     assert sh.appended["Bets"][0][7] == "Model pick"
     status = sh.cells["Picks"][0][1][0][0]
     assert status.startswith("Dry run"), status
-    assert sh.status["error"] == "none"
+    assert sh.status["error"] == "none", sh.status["error"]
+    rows, heads, boxes = sh.today
+    assert boxes and rows[boxes[0]][3] == "Kansas City Chiefs to win" and rows[boxes[0]][4] == "Winner"

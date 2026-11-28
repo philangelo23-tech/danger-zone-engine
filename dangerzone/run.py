@@ -22,6 +22,7 @@ from .matching import match_market
 from .model import blend, edge_cents, fee_cents, grade, prob_margin_over, prob_total_over, rec_stake
 from .sheet import PT, Sheet, pt_str
 from .trader import Budget, process
+from . import today as today_view
 
 ODDS_MAX_AGE_MIN = int(os.environ.get("ODDS_MAX_AGE_MIN", "30"))
 ODDS_NEAR_GAME_MIN = int(os.environ.get("ODDS_NEAR_GAME_MIN", "10"))
@@ -281,7 +282,7 @@ def refresh(sheet: Sheet):
                    round(books_s, 4), "" if rat_s is None else round(rat_s, 4), adj or "", ", ".join(sig), n_sig]
             rows.append((e, row))
             for c in cands:
-                live[(ticker, c[1])] = {"ask": c[2], "fair": c[9]}
+                live[(ticker, c[1])] = {"ask": c[2], "bid": c[3], "fair": c[9]}
 
             usd, n = rec_stake(fair, ask, settings["bankroll"], settings["kelly"], settings["cap"], coef)
             # A real edge needs a real market: enough contracts at the ask and a sane bid/ask gap.
@@ -349,6 +350,11 @@ def refresh(sheet: Sheet):
                                            "" if r.avg is None else r.avg]]))
     sheet.update_cells("Picks", upd)
 
+    try:
+        update_today(sheet, picks, live, settings, now)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"today tab: {e}")
+
     if k.authenticated:
         try:
             sync_fills(sheet, k, state, picks)
@@ -371,6 +377,23 @@ def refresh(sheet: Sheet):
         f"new picks {len(picks_to_add)}, order updates {len(results)}, errors {len(errors)}")
     if errors:
         log("errors:", *errors)
+
+
+def update_today(sheet: Sheet, picks: list[dict], live: dict, settings: dict, now: datetime):
+    """Log ticked bets to the Bets tab, untick removals, then redraw the Today tab."""
+    checked = sheet.read_today()
+    bets = sheet.bets()
+    ids = {b["id"]: b for b in bets}
+    by_id = {p["id"]: p for p in picks}
+    new = today_view.ledger_rows(checked, by_id, set(ids), settings, now)
+    sheet.append("Bets", new, "O")
+    gone = [ids[f"{pid}-me"]["row"] for pid, info in checked.items()
+            if not info["checked"] and f"{pid}-me" in ids and ids[f"{pid}-me"]["result"] in ("Open", "")]
+    if gone:
+        sheet.delete_rows("Bets", gone)
+    live_bid = {key: v for key, v in live.items() if v}
+    rows, heads, boxes = today_view.build(picks, live_bid, settings, now, checked)
+    sheet.write_today(rows, heads, boxes)
 
 
 def sync_fills(sheet: Sheet, k: KalshiClient, state: dict, picks: list[dict]):

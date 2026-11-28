@@ -143,7 +143,7 @@ class Sheet:
                 "price": _f(r[8]), "fair": _f(r[9]), "edge": _f(r[10]), "rec_n": int(_f(r[14], 0)),
                 "action": str(r[16]).strip(), "max_price": _f(r[17]), "want_n": _f(r[18]),
                 "status": str(r[19]), "order_id": str(r[20]), "filled": _f(r[21], 0), "avg": _f(r[22]),
-                "default_max": _f(r[24]),
+                "default_max": _f(r[24]), "grade": r[11], "signals": r[12], "notes": r[23],
             })
         return out
 
@@ -184,6 +184,52 @@ class Sheet:
                 continue
             out[(str(r[0]).strip(), str(r[1]).upper() or "YES")] = _f(r[2], 0)
         return out
+
+    # ---- Today tab -----------------------------------------------------
+    def read_today(self) -> dict:
+        """Pick ID -> {'checked', 'price', 'contracts'} for rows on the Today tab."""
+        try:
+            rows = self.get("Today", "A1:N400")
+        except gspread.exceptions.WorksheetNotFound:
+            return {}
+        out = {}
+        for r in rows:
+            r = list(r) + [""] * (14 - len(r))
+            pid = str(r[13]).strip()
+            if not pid or pid == "Pick ID":
+                continue
+            out[pid] = {"checked": r[0] is True or str(r[0]).upper() == "TRUE",
+                        "price": _f(r[5]), "contracts": int(_f(r[12], 0)) or None}
+        return out
+
+    def write_today(self, rows: list[list], heads: list[int], boxes: list[int]):
+        ws = self.ws("Today")
+        sid = ws.id
+        ws.batch_clear(["A1:N400"])
+        self.ws("Today").update(range_name=f"A1:N{len(rows)}", values=rows, value_input_option="USER_ENTERED")
+        rng = lambda r0, r1, c0, c1: {"sheetId": sid, "startRowIndex": r0, "endRowIndex": r1,
+                                      "startColumnIndex": c0, "endColumnIndex": c1}
+        reqs = [
+            {"setDataValidation": {"range": rng(0, 400, 0, 1)}},  # clear old checkboxes
+            {"repeatCell": {"range": rng(1, 400, 0, 13), "cell": {"userEnteredFormat": {}},
+                            "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat"}},
+        ]
+        navy = {"red": 0.12, "green": 0.16, "blue": 0.27}
+        for i in heads[1:]:
+            is_cols = rows[i][:2] == ["I bet this", "Starts"]
+            reqs.append({"repeatCell": {"range": rng(i, i + 1, 0, 14), "cell": {"userEnteredFormat": (
+                {"backgroundColor": navy, "textFormat": {"bold": True, "foregroundColor": {"red": 1, "green": 1, "blue": 1}}}
+                if is_cols else
+                {"backgroundColor": {"red": 0.9, "green": 0.93, "blue": 0.98}, "textFormat": {"bold": True, "fontSize": 12, "foregroundColor": navy}})},
+                "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat"}})
+        for i in boxes:
+            reqs.append({"setDataValidation": {"range": rng(i, i + 1, 0, 1), "rule": {"condition": {"type": "BOOLEAN"}}}})
+        self.book.batch_update({"requests": reqs})
+
+    def delete_rows(self, title: str, row_numbers: list[int]):
+        ws = self.ws(title)
+        for r in sorted(set(row_numbers), reverse=True):
+            ws.delete_rows(r)
 
     def append_line_history(self, rows: list[list], max_rows: int = 4500):
         if not rows:
