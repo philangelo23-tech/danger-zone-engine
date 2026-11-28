@@ -75,6 +75,7 @@ class Sheet:
             "max_order": _f(cell(13), 25), "max_daily": _f(cell(14), 100), "max_exposure": _f(cell(15), 300),
             "mode": str(cell(16) or "OFF").upper(), "kill": bool(cell(17)) and str(cell(17)).upper() != "FALSE",
             "env": str(cell(18) or "DEMO").upper(), "stage": cell(19), "version": cell(20),
+            "maker_fee_coef": _f(cell(21), 0.0175),
             "sports": {}, "signals": {},
         }
         for r in range(SPORTS_ROWS[0], SPORTS_ROWS[1] + 1):
@@ -111,7 +112,7 @@ class Sheet:
     def save_state(self, state: dict, keep_days: int = 4):
         now = datetime.now(PT)
         rows = []
-        ladder = ("last:", "start:", "open:")
+        ladder = ("last:", "start:", "open:", "pin:")
         ordered = sorted(state.items(), key=lambda kv: kv[0].startswith(ladder))  # bookkeeping keys first
         for k, v in ordered:
             if isinstance(v, (dict, list)):
@@ -160,15 +161,15 @@ class Sheet:
                                         value_input_option="USER_ENTERED")
 
     def bets(self) -> list[dict]:
-        rows = self.get("Bets", "A2:O")
+        rows = self.get("Bets", "A2:AA")
         out = []
         for i, r in enumerate(rows, start=2):
-            r = list(r) + [""] * (15 - len(r))
+            r = list(r) + [""] * (27 - len(r))
             if not r[0]:
                 continue
             out.append({"row": i, "id": str(r[0]), "date": from_serial(r[1]), "sport": r[2], "ticker": r[5],
                         "side": str(r[6]).upper(), "source": r[7], "n": _f(r[8], 0), "price": _f(r[9]),
-                        "close": _f(r[12]), "result": str(r[13]), "pick_id": r[14]})
+                        "close": _f(r[12]), "result": str(r[13]), "pick_id": r[14], "pin_close": _f(r[26])})
         return out
 
     def overrides(self) -> dict:
@@ -199,7 +200,7 @@ class Sheet:
             if not pid or pid == "Pick ID":
                 continue
             out[pid] = {"checked": r[0] is True or str(r[0]).upper() == "TRUE",
-                        "price": _f(r[5]), "contracts": int(_f(r[12], 0)) or None}
+                        "price": _f(r[6]) or _f(r[5]), "contracts": int(_f(r[12], 0)) or None}
         return out
 
     def read_parlay_checked(self) -> bool:

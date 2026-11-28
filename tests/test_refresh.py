@@ -100,10 +100,11 @@ def test_one_cycle(monkeypatch):
            "ml_spread": {"Buffalo Bills": 0.01, "Kansas City Chiefs": 0.01},
            "pin": {"Kansas City Chiefs": 0.45}, "spread": {}, "total": None}]
     monkeypatch.setattr(run, "get_odds", lambda *a, **k: ev)
+    monkeypatch.setattr(run.dist, "load_nfl_table", lambda state, now: None)
     monkeypatch.setattr(run.espn, "scoreboard", lambda sport, d: [])
     monkeypatch.setattr(run.espn, "news", lambda sport, n: [])
     run.refresh(sh)
-    assert sh.board and sh.board[0][7] == "YES" and sh.board[0][8] == 38
+    assert sh.board and sh.board[0][7] == "YES" and sh.board[0][8] == 38 and sh.appended["Picks"][0][8] == 37
     assert sh.appended.get("Picks"), "KC at 38c vs 44% books should qualify (pinnacle_edge + consensus_tight)"
     assert sh.appended["Bets"][0][7] == "Model pick"
     status = sh.cells["Picks"][0][1][0][0]

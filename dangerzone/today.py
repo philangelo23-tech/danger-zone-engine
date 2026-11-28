@@ -19,7 +19,7 @@ from .sheet import pt_str
 
 SPORT_ORDER = ["NFL", "NCAAF", "NBA", "NCAAB", "MLB"]
 SPORT_NAME = {"NFL": "NFL", "NCAAF": "College football", "NBA": "NBA", "NCAAB": "College basketball", "MLB": "MLB"}
-HEADER = ["I bet this", "Starts", "Game", "The bet", "Type", "Price now (c)", "Bid (c)", "Max price (c)",
+HEADER = ["I bet this", "Starts", "Game", "The bet", "Type", "Buy now (c)", "Post limit at (c)", "Max price (c)",
           "Win chance", "Value (c)", "Grade", "Why it's good", "Contracts for $10", "Pick ID"]
 
 WHY = {
@@ -80,7 +80,7 @@ def build(picks: list[dict], live: dict, settings: dict, now: datetime, checked:
     budget = min(settings.get("max_order") or 10, 10_000)
     current = [p for p in picks if p.get("start") and p["start"] > now - timedelta(hours=4)]
     rows, heads, boxes = [["Today's picks", "", "", "", "", "", "", "", "", "", "", "", "", ""],
-                         [f"Updated {pt_str(now)[5:16]} PT. Tick 'I bet this' after you place a bet; it's logged at the next refresh (within 30 min). Only buy at or below the max price.", *[""] * 13],
+                         [f"Updated {pt_str(now)[5:16]} PT. Best practice: post a limit order at the 'Post limit at' price (cheaper fee, no spread). Never pay above the max. Tick 'I bet this' after you bet.", *[""] * 13],
                          [""] * 14], [0], []
     for sport in SPORT_ORDER + sorted({p["sport"] for p in current} - set(SPORT_ORDER)):
         group = sorted([p for p in current if p["sport"] == sport], key=lambda p: (p["start"], -(p.get("edge") or 0)))
@@ -94,17 +94,18 @@ def build(picks: list[dict], live: dict, settings: dict, now: datetime, checked:
             cur = live.get((p["ticker"], p["side"])) or {}
             price = cur.get("ask") or p.get("price")
             fair = cur.get("fair") or p.get("fair")
-            bid = cur.get("bid", "")
+            post = cur.get("post") or p.get("price")
             min_edge = settings["sports"].get(sport, {}).get("min_edge", 3)
             mx = p.get("max_price") or (default_max_price(fair, min_edge, coef) if fair else "")
-            val = round(edge_cents(fair, price, coef), 1) if fair and price else ""
-            n = int(budget // (cost_cents(price, coef) / 100)) if price else ""
+            mcoef = settings.get("maker_fee_coef", 0.0175)
+            val = round(edge_cents(fair, post, mcoef), 1) if fair and post else ""
+            n = int(budget // (cost_cents(post, mcoef) / 100)) if post else ""
             bet, kind = plain_bet(p.get("contract", ""), p.get("game", ""))
-            if price and mx and price > mx:
+            if post and mx and post > mx:
                 bet += "  [price moved above max: skip]"
             boxes.append(len(rows))
             rows.append([bool(checked.get(p["id"], {}).get("checked")), pt_str(p["start"])[:16], p.get("game", ""), bet,
-                         kind, price or "", bid if bid is not None else "", mx, round(fair, 4) if fair else "", val,
+                         kind, price or "", post or "", mx, round(fair, 4) if fair else "", val,
                          p.get("grade", ""), why_text(p.get("signals", ""), fair, price, p.get("notes", "")), n, p["id"]])
         rows.append([""] * 14)
     if not boxes:

@@ -38,9 +38,10 @@ def prob_margin_over(k: float, line: float, cover_prob: float, sd: float) -> flo
     return 1 - N.cdf((k - mu) / sd)
 
 
-def prob_total_over(t: float, line: float, over_prob: float, sd: float) -> float:
+def prob_total_over(t: float, line: float, over_prob: float, sd: float, shift: float = 0.0) -> float:
+    """shift moves the expected total (e.g. -2 points for strong wind)."""
     over_prob = clamp(over_prob, 0.01, 0.99)
-    mu = line + sd * N.inv_cdf(over_prob)
+    mu = line + sd * N.inv_cdf(over_prob) + shift
     return 1 - N.cdf((t - mu) / sd)
 
 
@@ -48,6 +49,15 @@ def fee_cents(price_cents: float, coef: float = 0.07) -> float:
     """Approximate taker fee per contract, in cents: coef * P * (1 - P) * 100."""
     p = price_cents / 100
     return coef * p * (1 - p) * 100
+
+
+def maker_price(bid: float | None, ask: float | None) -> float | None:
+    """Where to post a limit order: one cent above the bid, unless that would hit the ask."""
+    if ask is None:
+        return None
+    if bid is None or bid < 1:
+        return ask
+    return bid + 1 if bid + 1 < ask else bid
 
 
 def cost_cents(price_cents: float, coef: float = 0.07) -> float:

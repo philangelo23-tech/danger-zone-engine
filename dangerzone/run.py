@@ -16,10 +16,10 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from . import espn, odds
+from . import dist, espn, odds, weather
 from .kalshi import KalshiClient, KalshiError, cents, num
 from .matching import match_market
-from .model import blend, edge_cents, fee_cents, grade, prob_margin_over, prob_total_over, rec_stake
+from .model import blend, edge_cents, fee_cents, grade, maker_price, prob_margin_over, prob_total_over, rec_stake
 from .sheet import PT, Sheet, pt_str
 from .trader import Budget, process
 from . import today as today_view
@@ -35,6 +35,8 @@ KEY_POSITIONS = {"NFL": {"QB"}, "NCAAF": {"QB"}}
 SPREAD_WINDOW = {"NFL": 1.0, "NCAAF": 1.5, "NBA": 2.0, "NCAAB": 2.0, "MLB": 0.5}
 TOTAL_WINDOW = {"NFL": 2.0, "NCAAF": 3.0, "NBA": 4.0, "NCAAB": 4.0, "MLB": 1.0}
 MIN_DEPTH = int(os.environ.get("MIN_DEPTH", "10"))
+LONGSHOT_MAX = 10      # contracts at 10c or less lose >60% on Kalshi (Burgi, Deng & Whelan 2025): never flag them
+NFL_EMPIRICAL_WINDOW = 7.0  # with real NFL margin data, price rungs up to 7 points from the book line
 
 
 def log(*a):
@@ -57,11 +59,13 @@ def parse_iso(s) -> datetime | None:
 
 
 # --------------------------------------------------------------------------- pricing
-def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict, sport: str = "") -> dict | None:
+def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict, sport: str = "", ctx: dict | None = None) -> dict | None:
     """Books, ratings and fair probability for the YES outcome of a matched market."""
     ev, team = m.event, m.team
+    ctx = ctx or {}
     books = pin = rat = None
     line_txt = ""
+    wx = 0.0
     if m.kind == "Moneyline":
         books = ev["ml"].get(team)
         pin = ev["pin"].get(team)
@@ -78,19 +82,27 @@ def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict, sport: str = "
             line, p = -ev["spread"][opp]["line"], 1 - ev["spread"][opp]["p"]
         else:
             return None
-        if abs(m.strike + line) > SPREAD_WINDOW.get(sport, 1.0):
+        far = abs(m.strike + line)
+        emp = None
+        if sport == "NFL" and far <= NFL_EMPIRICAL_WINDOW:
+            emp = dist.prob_margin_over_empirical(ctx.get("nfl_table"), m.strike, line, p)
+        if emp is not None:
+            books = emp
+        elif far <= SPREAD_WINDOW.get(sport, 1.0):
+            books = prob_margin_over(m.strike, line, p, sport_cfg["margin_sd"])
+        else:
             return None
-        books = prob_margin_over(m.strike, line, p, sport_cfg["margin_sd"])
         line_txt = f"{line:+g}"
     else:
         t = ev.get("total")
         if not t or abs(m.strike - t["line"]) > TOTAL_WINDOW.get(sport, 2.0):
             return None
-        books = prob_total_over(m.strike, t["line"], t["p"], sport_cfg["total_sd"])
+        wx = (ctx.get("wx") or {}).get((ev["home"], ev["away"]), 0.0)
+        books = prob_total_over(m.strike, t["line"], t["p"], sport_cfg["total_sd"], shift=wx)
         line_txt = f"{t['line']:g}"
     if books is None:
         return None
-    return {"books": books, "pin": pin, "ratings": rat, "line": line_txt}
+    return {"books": books, "pin": pin, "ratings": rat, "line": line_txt, "wx": wx}
 
 
 def contract_text(m, market: dict) -> str:
@@ -128,7 +140,7 @@ def get_odds(sport: str, cfg: dict, state: dict, now: datetime, soonest: datetim
 
 
 def get_ratings(sport: str, events: list[dict], state: dict, now: datetime, news_rows: list,
-                injuries: dict) -> dict:
+                injuries: dict, wx_out: dict | None = None) -> dict:
     """team name -> ESPN win probability, plus injury lists keyed by team."""
     out: dict = {}
     games = []
@@ -152,11 +164,19 @@ def get_ratings(sport: str, events: list[dict], state: dict, now: datetime, news
         if data is None and fetched < 30:
             s = espn.summary(sport, g["id"])
             fetched += 1
-            data = {"ts": now.isoformat(), "home_p": s["home_p"], "away_p": s["away_p"],
+            data = {"ts": now.isoformat(), "home_p": s["home_p"], "away_p": s["away_p"], "venue": s.get("venue") or {},
                     "inj": [i for i in s["injuries"] if str(i.get("status", "")).lower() in ("out", "doubtful")][:40]}
+            kick = parse_iso(g.get("start") or "")
+            ven = data["venue"]
+            if (sport in weather.FOOTBALL and kick and ven.get("indoor") is False and ven.get("city")
+                    and kick - now < timedelta(days=4)):
+                data["wind"] = weather.kickoff_wind(ven["city"], ven.get("state") or "", kick)
             state[ck] = json.dumps(data, separators=(",", ":"))
         if not data:
             continue
+        if wx_out is not None and data.get("wind") is not None:
+            wx_out[(g["home"], g["away"])] = weather.total_shift(sport, data["wind"])
+            state[f"wind:{g['home']}:{g['away']}"] = f"{data['wind']:.0f}"
         if data.get("home_p") is not None:
             out[g["home"]] = data["home_p"]
         if data.get("away_p") is not None:
@@ -189,6 +209,9 @@ def refresh(sheet: Sheet):
     news_rows: list = []
     injuries: dict = {}
     all_cands: list[dict] = []
+    ctx = {"nfl_table": dist.load_nfl_table(state, now.isoformat()) if "NFL" in settings["sports"] else None,
+           "wx": {}}
+    mcoef = settings.get("maker_fee_coef", 0.0175)
     scanned = unmatched = 0
     existing_picks = sheet.picks()
     picked_today = {p["id"] for p in existing_picks}
@@ -214,7 +237,7 @@ def refresh(sheet: Sheet):
         events = [e for e in events if (s := parse_iso(e.get("start"))) and now < s < now + timedelta(hours=HORIZON_H)]
         if not events:
             continue
-        ratings = get_ratings(sport, events, state, now, news_rows, injuries)
+        ratings = get_ratings(sport, events, state, now, news_rows, injuries, ctx["wx"])
         try:
             for a in espn.news(sport, 8):
                 news_rows.append([pt_str(parse_iso(a["time"])), sport, "", "", "News", a["headline"], "", a["url"]])
@@ -227,7 +250,7 @@ def refresh(sheet: Sheet):
             if not m:
                 unmatched += 1
                 continue
-            probs = side_probs(m, settings, cfg, ratings, sport)
+            probs = side_probs(m, settings, cfg, ratings, sport, ctx)
             if not probs:
                 continue
             start = parse_iso(m.event["start"])
@@ -239,7 +262,7 @@ def refresh(sheet: Sheet):
             cands = []
             for side, ask, bid, depth in (("YES", ya, yb, num(mk.get("yes_ask_size_fp"))),
                                           ("NO", na, nb, num(mk.get("yes_bid_size_fp")))):
-                if ask is None or not (1 <= ask <= 99):
+                if ask is None or not (1 <= ask <= 99) or ask <= LONGSHOT_MAX:
                     continue
                 flip = (lambda p: None if p is None else 1 - p) if side == "NO" else (lambda p: p)
                 books_s, rat_s, pin_s = flip(probs["books"]), flip(probs["ratings"]), flip(probs["pin"])
@@ -249,8 +272,10 @@ def refresh(sheet: Sheet):
                 cands.append((e, side, ask, bid, depth, books_s, rat_s, pin_s, adj, fair))
             if not cands:
                 continue
-            for c in cands:  # remember the latest pre-game price of both sides for closing-line value
+            for c in cands:  # remember the latest pre-game prices of both sides for closing-line value
                 state[f"last:{ticker}:{c[1]}"] = f"{c[2]:g}"
+                sharp = c[7] if c[7] is not None else c[5]  # Pinnacle if we have it, else book consensus
+                state[f"pin:{ticker}:{c[1]}"] = f"{sharp:.4f}"
             state[f"start:{ticker}"] = m.event["start"]
             e, side, ask, bid, depth, books_s, rat_s, pin_s, adj, fair = max(cands)
 
@@ -275,6 +300,8 @@ def refresh(sheet: Sheet):
                 if KEY_POSITIONS.get(sport) and espn.recent_outs(injuries.get(opp, []), opp,
                                                                  positions=KEY_POSITIONS[sport]):
                     sig.append("injury_news")
+            if m.kind == "Total" and probs.get("wx", 0) <= -1 and side == "NO":
+                sig.append("weather")
             if adj:
                 sig.append("analyst")
             n_sig = sum(1 for s_ in sig if weights.get(s_, 0) > 0)
@@ -284,25 +311,30 @@ def refresh(sheet: Sheet):
                    round(books_s, 4), "" if rat_s is None else round(rat_s, 4), adj or "", ", ".join(sig), n_sig]
             rows.append((e, row))
             for c in cands:
-                live[(ticker, c[1])] = {"ask": c[2], "bid": c[3], "fair": c[9]}
+                live[(ticker, c[1])] = {"ask": c[2], "bid": c[3], "fair": c[9], "post": maker_price(c[3], c[2])}
+            post = maker_price(bid, ask)
+            e_post = edge_cents(fair, post, mcoef) if post else e
 
             usd, n = rec_stake(fair, ask, settings["bankroll"], settings["kelly"], settings["cap"], coef)
             # A real edge needs a real market: enough contracts at the ask and a sane bid/ask gap.
             liquid = depth >= max(MIN_DEPTH, n) and (bid is None or ask - bid <= 4)
-            qualifies = e >= min_edge and n_sig >= settings["min_signals"] and liquid
+            # Value is judged at the limit-order price (maker fee), but the bet must still be worth
+            # taking at the ask in case the limit order doesn't fill.
+            qualifies = e_post >= min_edge and e >= 0.5 and n_sig >= settings["min_signals"] and liquid
             all_cands.append({"sport": sport, "game": game, "start": start, "contract": text, "ticker": ticker,
-                              "side": side, "ask": ask, "bid": bid, "fair": fair, "edge": e, "liquid": liquid,
+                              "side": side, "ask": ask, "bid": bid, "post": post, "fair": fair, "edge": e,
+                              "edge_post": e_post, "liquid": liquid,
                               "signals": ", ".join(sig)})
             pid = f"{today}-{ticker}-{side}"
             if qualifies and pid not in picked_today:
                 picked_today.add(pid)
                 g = grade(e, min_edge, n_sig)
-                picks_to_add.append([pid, pt_str(now), sport, pt_str(start), game, text, ticker, side, ask,
-                                     round(fair, 4), round(e, 2), g, ", ".join(sig), "Engine", n, usd,
+                picks_to_add.append([pid, pt_str(now), sport, pt_str(start), game, text, ticker, side, post,
+                                     round(fair, 4), round(e_post, 2), g, ", ".join(sig), "Engine", n, usd,
                                      "", "", "", "", "", "", "", ""])
                 n_paper = max(n, 1)
-                bets_to_add.append([pid, pt_str(now), sport, game, text, ticker, side, "Model pick", n_paper, ask,
-                                    round(n_paper * fee_cents(ask, coef) / 100, 2), round(fair, 4), "", "Open", pid])
+                bets_to_add.append([pid, pt_str(now), sport, game, text, ticker, side, "Model pick", n_paper, post,
+                                    round(n_paper * fee_cents(post, mcoef) / 100, 2), round(fair, 4), "", "Open", pid])
             if qualifies or any(p["ticker"] == ticker for p in existing_picks):
                 history.append([pt_str(now), ticker, side, ask, bid, round(books_s, 4), probs["line"],
                                 "" if rat_s is None else round(rat_s, 4), game, pt_str(start)])
@@ -496,6 +528,10 @@ def settle(sheet: Sheet, k: KalshiClient, state: dict, now: datetime):
             last = state.get(f"last:{t}:{b['side']}")
             if last:
                 upd.append((f"M{b['row']}", [[float(last)]]))
+        if b.get("pin_close") is None and start and now >= start:
+            pin = state.get(f"pin:{t}:{b['side']}")
+            if pin:
+                upd.append((f"AA{b['row']}", [[float(pin)]]))
         if start and now < start + timedelta(hours=2):
             continue
         if t not in cache and looked < 80:
@@ -516,8 +552,8 @@ def settle(sheet: Sheet, k: KalshiClient, state: dict, now: datetime):
 
 def prune_state(state: dict, now: datetime):
     for key in list(state):
-        if key.startswith(("start:", "last:", "open:")):
-            t = key.split(":", 1)[1].rsplit(":", 1)[0] if key.startswith("last:") else key.split(":", 1)[1]
+        if key.startswith(("start:", "last:", "open:", "pin:")):
+            t = key.split(":", 1)[1].rsplit(":", 1)[0] if key.startswith(("last:", "pin:")) else key.split(":", 1)[1]
             st = parse_iso(state.get(f"start:{t}", ""))
             if st and now - st > timedelta(days=3):
                 state.pop(key, None)

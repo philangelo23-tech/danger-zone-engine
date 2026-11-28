@@ -136,18 +136,22 @@ def process(picks: list[dict], settings: dict, k: KalshiClient | None, live: dic
             out.append(Result(p["row"], "Waiting: no current price for this contract"))
             continue
         ask, fair = cur["ask"], cur["fair"]
+        # Post a maker limit order one cent above the bid (lower fee, no spread paid).
+        post = cur.get("post") or ask
+        mcoef = settings.get("maker_fee_coef", 0.0175)
         min_edge = settings["sports"].get(p["sport"], {}).get("min_edge", 99)
         max_price = p["max_price"] or p["default_max"] or 0
-        if ask is None or ask > max_price:
-            out.append(Result(p["row"], f"Waiting: ask {ask:g}c is above max {max_price:g}c" if ask else "Waiting: no ask"))
+        if post is None or post > max_price:
+            out.append(Result(p["row"], f"Waiting: price {post:g}c is above max {max_price:g}c" if post else "Waiting: no price"))
             continue
-        e = edge_cents(fair, ask, coef)
+        maker = post < ask
+        e = edge_cents(fair, post, mcoef if maker else coef)
         if e < min_edge:
             out.append(Result(p["row"], f"Waiting: edge now {e:.1f}c, below {min_edge:g}c"))
             continue
 
         want = int(p["want_n"] or p["rec_n"] or 0)
-        unit = cost_cents(ask, coef) / 100
+        unit = cost_cents(post, mcoef if maker else coef) / 100
         afford = int(math.floor(budget.room() / unit)) if unit > 0 else 0
         n = min(want, afford)
         if n < 1:
@@ -156,12 +160,13 @@ def process(picks: list[dict], settings: dict, k: KalshiClient | None, live: dic
 
         if mode == "DRY RUN" or not (k and k.authenticated):
             why = "Dry run" if mode == "DRY RUN" else "Dry run (no API key)"
-            out.append(Result(p["row"], f"{why}: would buy {n} {p['side']} at {ask:g}c (edge {e:.1f}c)"))
+            how = "post a limit order" if maker else "buy"
+            out.append(Result(p["row"], f"{why}: would {how} {n} {p['side']} at {post:g}c (edge {e:.1f}c)"))
             continue
 
         exp_ts = int(p["start"].timestamp()) if p["start"] else None
         try:
-            resp = k.create_order(p["ticker"], p["side"], ask, n, new_client_order_id(p["id"]), exp_ts)
+            resp = k.create_order(p["ticker"], p["side"], post, n, new_client_order_id(p["id"]), exp_ts, post_only=maker)
             filled = num(resp.get("fill_count"))
             avg = cents(resp.get("average_fill_price"))
             status = f"Filled {filled:g}" if filled >= n else (f"Resting: {filled:g} filled, {num(resp.get('remaining_count')):g} open")

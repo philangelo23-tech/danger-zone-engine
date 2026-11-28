@@ -31,7 +31,7 @@ def test_build_groups_by_sport_and_keeps_checks():
     ids = [rows[i][13] for i in boxes]
     assert ids == ["1", "3", "2"] and "old" not in ids
     assert rows[boxes[2]][0] is True and rows[boxes[1]][0] is False
-    assert "Pinnacle" in rows[boxes[0]][11] and rows[boxes[0]][12] == 23
+    assert "Pinnacle" in rows[boxes[0]][11] and rows[boxes[0]][12] == 24
 
 
 def test_ledger_rows_only_new_ticks():

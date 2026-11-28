@@ -173,7 +173,7 @@ class KalshiClient:
         return list(self.paged("/portfolio/orders", "orders", params))
 
     def create_order(self, ticker: str, outcome: str, price_cents: float, count: int,
-                     client_order_id: str, expiration_ts: int | None = None) -> dict:
+                     client_order_id: str, expiration_ts: int | None = None, post_only: bool = False) -> dict:
         """Buy `count` contracts of `outcome` ('YES' or 'NO') at a limit of `price_cents`.
 
         The V2 endpoint books orders on the YES leg: buying YES is a bid at the YES
@@ -197,6 +197,8 @@ class KalshiClient:
         }
         if expiration_ts:
             body["expiration_time"] = int(expiration_ts)
+        if post_only:
+            body["post_only"] = True  # rests on the book as a maker order (lower fee); rejected if it would cross
         return self.request("POST", "/portfolio/events/orders", json=body, retries=0)
 
     def cancel_order(self, order_id: str, ticker: str | None = None) -> dict:

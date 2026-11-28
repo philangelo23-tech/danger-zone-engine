@@ -155,8 +155,8 @@ class FakeK:
     def __init__(self):
         self.placed = []
 
-    def create_order(self, ticker, side, price, n, cid, exp):
-        self.placed.append((ticker, side, price, n, cid, exp))
+    def create_order(self, ticker, side, price, n, cid, exp, post_only=False):
+        self.placed.append((ticker, side, price, n, cid, exp, post_only))
         return {"order_id": "o1", "fill_count": "0.00", "remaining_count": f"{n}.00"}
 
     def orders(self, ticker=None, status=None, min_ts=None):
@@ -185,7 +185,7 @@ def test_trader_respects_order_cap_price_edge_and_start():
     assert k.placed[0][3] == 53  # $25 cap / 0.4674 per contract
     k2 = FakeK()
     r = trader.process([pick()], SETTINGS, k2, {("T", "YES"): {"ask": 55, "fair": 0.62}}, NOW, budget())
-    assert not k2.placed and r[0].status.startswith("Waiting: ask")
+    assert not k2.placed and r[0].status.startswith("Waiting: price")
     r = trader.process([pick()], SETTINGS, k2, {("T", "YES"): {"ask": 45, "fair": 0.48}}, NOW, budget())
     assert not k2.placed and "edge" in r[0].status
     r = trader.process([pick(start=NOW - timedelta(minutes=1))], SETTINGS, k2, live, NOW, budget())
@@ -206,7 +206,7 @@ def test_trader_dry_run_kill_switch_and_off():
 
 def test_trader_never_double_places_on_conflict():
     class Dup(FakeK):
-        def create_order(self, *a):
+        def create_order(self, *a, **kw):
             raise kalshi.KalshiError(409, "order_already_exists", "dup")
 
         def orders(self, ticker=None, status=None, min_ts=None):
@@ -242,3 +242,45 @@ def test_far_ladder_rungs_are_skipped():
     far = matching.Match(ev, "Buffalo Bills", "Spread", 7.5)
     assert run.side_probs(near, {}, cfg, {}, "NFL") is not None
     assert run.side_probs(far, {}, cfg, {}, "NFL") is None
+
+
+def test_trader_posts_maker_limit_orders():
+    k = FakeK()
+    live = {("T", "YES"): {"ask": 47, "bid": 44, "post": 45, "fair": 0.52}}
+    res = trader.process([pick()], dict(SETTINGS, maker_fee_coef=0.0175), k, live, NOW, budget())
+    assert k.placed[0][2] == 45 and k.placed[0][6] is True and res[0].status.startswith("Resting")
+
+
+def test_maker_price_rules():
+    assert model.maker_price(44, 47) == 45
+    assert model.maker_price(46, 47) == 46   # 1c spread: join the bid instead of crossing
+    assert model.maker_price(None, 47) == 47
+
+
+def test_empirical_nfl_margins_respect_key_numbers():
+    from dangerzone import dist
+    rows = ["season,result,spread_line"]
+    import random
+    random.seed(1)
+    for i in range(3000):  # home favored by 3; margins cluster on 3 and 7
+        m = random.choice([3, 3, 3, 7, 7, -3, 10, 1, 4, 6, -7, 14, 0 + random.randint(-20, 20)])
+        rows.append(f"2020,{m},3")
+    t = dist.build_nfl_table("\n".join(rows))
+    assert "-3" in t and "3" in t
+    c = dist._sample(t, -3.0)
+    # "home wins by more than 2.5" and "more than 3.5" differ by the whole mass at exactly 3
+    jump = dist.p_over(c, 2.5) - dist.p_over(c, 3.5)
+    assert jump > 0.15
+    # Book: home -3 at a no-vig 50% (pushes refunded). Winning by 3+ (k=2.5) includes the push mass.
+    p35 = dist.prob_margin_over_empirical(t, 3.5, -3.0, 0.50)
+    p25 = dist.prob_margin_over_empirical(t, 2.5, -3.0, 0.50)
+    assert p35 < 0.5 and p25 - p35 > 0.15
+
+
+def test_wind_shift():
+    from dangerzone import weather
+    assert weather.total_shift("NFL", 5) == 0
+    assert weather.total_shift("NFL", 16) == -2.0
+    assert weather.total_shift("NFL", 40) == -3.5
+    assert weather.total_shift("NBA", 30) == 0
+    assert model.prob_total_over(44.5, 44.5, 0.5, 13.5, shift=-2) < 0.5

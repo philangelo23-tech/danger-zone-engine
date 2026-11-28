@@ -43,7 +43,11 @@ def scoreboard(sport: str, day: datetime) -> list[dict]:
 def summary(sport: str, event_id: str) -> dict:
     """Returns {'home_p': float|None, 'away_p': float|None, 'injuries': [...]}."""
     data = _get(f"{BASE}/{PATHS[sport]}/summary", {"event": event_id})
-    out = {"home_p": None, "away_p": None, "injuries": []}
+    out = {"home_p": None, "away_p": None, "injuries": [], "venue": {}}
+    v = ((data.get("gameInfo") or {}).get("venue") or {})
+    addr = v.get("address") or {}
+    out["venue"] = {"name": v.get("fullName"), "city": addr.get("city"), "state": addr.get("state"),
+                    "indoor": bool(v.get("indoor")) if v.get("indoor") is not None else None}
     pred = data.get("predictor") or {}
     for side, key in (("homeTeam", "home_p"), ("awayTeam", "away_p")):
         try:
