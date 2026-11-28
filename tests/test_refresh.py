@@ -70,6 +70,13 @@ class FakeSheet:
     def delete_rows(self, title, rows):
         pass
 
+    def read_parlay_checked(self):
+        return False
+
+    def write_view(self, title, rows, heads, boxes, width):
+        self.views = getattr(self, "views", {})
+        self.views[title] = rows
+
     def write_status(self, **kv):
         self.status.update(kv)
 
@@ -102,5 +109,6 @@ def test_one_cycle(monkeypatch):
     status = sh.cells["Picks"][0][1][0][0]
     assert status.startswith("Dry run"), status
     assert sh.status["error"] == "none", sh.status["error"]
+    assert "Parlay" in sh.views
     rows, heads, boxes = sh.today
     assert boxes and rows[boxes[0]][3] == "Kansas City Chiefs to win" and rows[boxes[0]][4] == "Winner"

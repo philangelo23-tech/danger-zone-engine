@@ -23,6 +23,7 @@ from .model import blend, edge_cents, fee_cents, grade, prob_margin_over, prob_t
 from .sheet import PT, Sheet, pt_str
 from .trader import Budget, process
 from . import today as today_view
+from . import parlay as parlay_mod
 
 ODDS_MAX_AGE_MIN = int(os.environ.get("ODDS_MAX_AGE_MIN", "30"))
 ODDS_NEAR_GAME_MIN = int(os.environ.get("ODDS_NEAR_GAME_MIN", "10"))
@@ -187,6 +188,7 @@ def refresh(sheet: Sheet):
     rows, live, picks_to_add, bets_to_add, history = [], {}, [], [], []
     news_rows: list = []
     injuries: dict = {}
+    all_cands: list[dict] = []
     scanned = unmatched = 0
     existing_picks = sheet.picks()
     picked_today = {p["id"] for p in existing_picks}
@@ -288,6 +290,9 @@ def refresh(sheet: Sheet):
             # A real edge needs a real market: enough contracts at the ask and a sane bid/ask gap.
             liquid = depth >= max(MIN_DEPTH, n) and (bid is None or ask - bid <= 4)
             qualifies = e >= min_edge and n_sig >= settings["min_signals"] and liquid
+            all_cands.append({"sport": sport, "game": game, "start": start, "contract": text, "ticker": ticker,
+                              "side": side, "ask": ask, "bid": bid, "fair": fair, "edge": e, "liquid": liquid,
+                              "signals": ", ".join(sig)})
             pid = f"{today}-{ticker}-{side}"
             if qualifies and pid not in picked_today:
                 picked_today.add(pid)
@@ -354,6 +359,10 @@ def refresh(sheet: Sheet):
         update_today(sheet, picks, live, settings, now)
     except Exception as e:  # noqa: BLE001
         errors.append(f"today tab: {e}")
+    try:
+        update_parlay(sheet, all_cands, settings, state, now)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"parlay tab: {e}")
 
     if k.authenticated:
         try:
@@ -396,6 +405,42 @@ def update_today(sheet: Sheet, picks: list[dict], live: dict, settings: dict, no
     sheet.write_today(rows, heads, boxes)
 
 
+def update_parlay(sheet: Sheet, cands: list[dict], settings: dict, state: dict, now: datetime):
+    day = now.astimezone(PT).strftime("%Y%m%d")
+    key, lock_key = f"parlay:{day}", f"parlay_locked:{day}"
+    checked = sheet.read_parlay_checked()
+    locked = state.get(lock_key) == "1"
+    if locked and state.get(key):
+        p = json.loads(state[key])
+        for c in p["legs"]:
+            c["start"] = parse_iso(c["start"]) or c["start"]
+    else:
+        p = parlay_mod.plan(cands, settings, now)
+        if p and (checked or now >= min(c["start"] for c in p["legs"]) - timedelta(minutes=30)):
+            locked = True
+            state[key], state[lock_key] = parlay_mod.to_json(p), "1"
+            p = json.loads(state[key])
+            for c in p["legs"]:
+                c["start"] = parse_iso(c["start"]) or c["start"]
+    if not p:
+        checked = False
+    bets = {b["id"]: b for b in sheet.bets()}
+    coef = settings["fee_coef"]
+    new = []
+    if p and locked and f"PARLAY-{day}" not in bets:
+        new.append(parlay_mod.ledger_row(p, f"PARLAY-{day}", "Model pick", now, coef))
+    if p and checked and f"PARLAY-{day}-me" not in bets:
+        new.append(parlay_mod.ledger_row(p, f"PARLAY-{day}-me", "Kalshi fill", now, coef))
+    sheet.append("Bets", new, "O")
+    mine = bets.get(f"PARLAY-{day}-me")
+    if not checked and mine and mine["result"] in ("Open", ""):
+        sheet.delete_rows("Bets", [mine["row"]])
+    elig = parlay_mod.eligible_legs(cands, now)
+    shown = {c["ticker"] for c in (p["legs"] if p else [])}
+    rows, heads, box = parlay_mod.rows(p, now, locked, checked, [c for c in elig if c["ticker"] not in shown][:10])
+    sheet.write_view("Parlay", rows, heads, [box] if box is not None else [], 10)
+
+
 def sync_fills(sheet: Sheet, k: KalshiClient, state: dict, picks: list[dict]):
     since = int(float(state.get("fills_ts") or 0)) or int((datetime.now(timezone.utc) - timedelta(days=7)).timestamp())
     fills = k.fills(min_ts=since)
@@ -429,6 +474,23 @@ def settle(sheet: Sheet, k: KalshiClient, state: dict, now: datetime):
         if b["result"] not in ("Open", ""):
             continue
         t = b["ticker"]
+        if "+" in str(t):
+            legs, sides = str(t).split("+"), str(b["side"]).split("+")
+            results = []
+            for lt in legs:
+                if lt not in cache and looked < 80:
+                    looked += 1
+                    try:
+                        cache[lt] = k.market(lt)
+                    except KalshiError:
+                        cache[lt] = {}
+                results.append(str((cache.get(lt) or {}).get("result") or "").lower())
+            won = [(r == "yes") == (sd == "YES") if r in ("yes", "no") else None for r, sd in zip(results, sides)]
+            if any(w is False for w in won):
+                upd.append((f"N{b['row']}", [["Loss"]]))
+            elif won and all(w is True for w in won):
+                upd.append((f"N{b['row']}", [["Win"]]))
+            continue
         start = parse_iso(state.get(f"start:{t}", ""))
         if b["close"] is None and start and now >= start:
             last = state.get(f"last:{t}:{b['side']}")

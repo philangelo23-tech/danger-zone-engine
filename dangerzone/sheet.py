@@ -202,22 +202,37 @@ class Sheet:
                         "price": _f(r[5]), "contracts": int(_f(r[12], 0)) or None}
         return out
 
+    def read_parlay_checked(self) -> bool:
+        try:
+            rows = self.get("Parlay", "A1:B12")
+        except gspread.exceptions.WorksheetNotFound:
+            return False
+        for i, r in enumerate(rows):
+            if r and r[0] == "I bet this" and i + 1 < len(rows) and rows[i + 1]:
+                v = rows[i + 1][0]
+                return v is True or str(v).upper() == "TRUE"
+        return False
+
     def write_today(self, rows: list[list], heads: list[int], boxes: list[int]):
-        ws = self.ws("Today")
+        self.write_view("Today", rows, heads, boxes, 14)
+
+    def write_view(self, title: str, rows: list[list], heads: list[int], boxes: list[int], width: int):
+        ws = self.ws(title)
         sid = ws.id
-        ws.batch_clear(["A1:N400"])
-        self.ws("Today").update(range_name=f"A1:N{len(rows)}", values=rows, value_input_option="USER_ENTERED")
+        last = chr(ord("A") + width - 1)
+        ws.batch_clear([f"A1:{last}400"])
+        ws.update(range_name=f"A1:{last}{len(rows)}", values=rows, value_input_option="USER_ENTERED")
         rng = lambda r0, r1, c0, c1: {"sheetId": sid, "startRowIndex": r0, "endRowIndex": r1,
                                       "startColumnIndex": c0, "endColumnIndex": c1}
         reqs = [
             {"setDataValidation": {"range": rng(0, 400, 0, 1)}},  # clear old checkboxes
-            {"repeatCell": {"range": rng(1, 400, 0, 13), "cell": {"userEnteredFormat": {}},
+            {"repeatCell": {"range": rng(1, 400, 0, width - 1), "cell": {"userEnteredFormat": {}},
                             "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat"}},
         ]
         navy = {"red": 0.12, "green": 0.16, "blue": 0.27}
-        for i in heads[1:]:
-            is_cols = rows[i][:2] == ["I bet this", "Starts"]
-            reqs.append({"repeatCell": {"range": rng(i, i + 1, 0, 14), "cell": {"userEnteredFormat": (
+        for i in [h for h in heads if h > 0]:
+            is_cols = len([x for x in rows[i] if x != ""]) > 2
+            reqs.append({"repeatCell": {"range": rng(i, i + 1, 0, width), "cell": {"userEnteredFormat": (
                 {"backgroundColor": navy, "textFormat": {"bold": True, "foregroundColor": {"red": 1, "green": 1, "blue": 1}}}
                 if is_cols else
                 {"backgroundColor": {"red": 0.9, "green": 0.93, "blue": 0.98}, "textFormat": {"bold": True, "fontSize": 12, "foregroundColor": navy}})},
