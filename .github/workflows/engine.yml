@@ -1,0 +1,39 @@
+name: Danger Zone engine
+
+on:
+  schedule:
+    # Every 30 minutes from 7:07 AM to 8:37 PM Pacific (cron is in UTC; PST = UTC-8).
+    # This fits GitHub's 2,000 free Actions minutes a month for a private repo.
+    # A public repo has unlimited minutes: then you can use "*/15 * * * *".
+    - cron: "7,37 15-23,0-4 * * *"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "refresh, discover or check"
+        default: "refresh"
+
+concurrency:
+  group: danger-zone-engine
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run engine
+        env:
+          SHEET_ID: ${{ vars.SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          KALSHI_KEY_ID: ${{ secrets.KALSHI_KEY_ID }}
+          KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
+          KALSHI_DEMO_KEY_ID: ${{ secrets.KALSHI_DEMO_KEY_ID }}
+          KALSHI_DEMO_PRIVATE_KEY: ${{ secrets.KALSHI_DEMO_PRIVATE_KEY }}
+        run: python -m dangerzone.run ${{ github.event.inputs.command || 'refresh' }}
