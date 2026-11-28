@@ -28,6 +28,11 @@ ODDS_NEAR_GAME_MIN = int(os.environ.get("ODDS_NEAR_GAME_MIN", "10"))
 HORIZON_H = int(os.environ.get("HORIZON_HOURS", "48"))
 RATING_MAX_GAP = float(os.environ.get("RATING_MAX_GAP", "0.12"))
 KEY_POSITIONS = {"NFL": {"QB"}, "NCAAF": {"QB"}}
+# Only price ladder rungs close to the sportsbook line. Far rungs depend on the shape of the margin
+# distribution (NFL key numbers 3 and 7), which a normal curve gets wrong, so their "edges" are not real.
+SPREAD_WINDOW = {"NFL": 1.0, "NCAAF": 1.5, "NBA": 2.0, "NCAAB": 2.0, "MLB": 0.5}
+TOTAL_WINDOW = {"NFL": 2.0, "NCAAF": 3.0, "NBA": 4.0, "NCAAB": 4.0, "MLB": 1.0}
+MIN_DEPTH = int(os.environ.get("MIN_DEPTH", "10"))
 
 
 def log(*a):
@@ -50,7 +55,7 @@ def parse_iso(s) -> datetime | None:
 
 
 # --------------------------------------------------------------------------- pricing
-def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict) -> dict | None:
+def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict, sport: str = "") -> dict | None:
     """Books, ratings and fair probability for the YES outcome of a matched market."""
     ev, team = m.event, m.team
     books = pin = rat = None
@@ -71,11 +76,13 @@ def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict) -> dict | None
             line, p = -ev["spread"][opp]["line"], 1 - ev["spread"][opp]["p"]
         else:
             return None
+        if abs(m.strike + line) > SPREAD_WINDOW.get(sport, 1.0):
+            return None
         books = prob_margin_over(m.strike, line, p, sport_cfg["margin_sd"])
         line_txt = f"{line:+g}"
     else:
         t = ev.get("total")
-        if not t:
+        if not t or abs(m.strike - t["line"]) > TOTAL_WINDOW.get(sport, 2.0):
             return None
         books = prob_total_over(m.strike, t["line"], t["p"], sport_cfg["total_sd"])
         line_txt = f"{t['line']:g}"
@@ -217,7 +224,7 @@ def refresh(sheet: Sheet):
             if not m:
                 unmatched += 1
                 continue
-            probs = side_probs(m, settings, cfg, ratings)
+            probs = side_probs(m, settings, cfg, ratings, sport)
             if not probs:
                 continue
             start = parse_iso(m.event["start"])
@@ -276,11 +283,13 @@ def refresh(sheet: Sheet):
             for c in cands:
                 live[(ticker, c[1])] = {"ask": c[2], "fair": c[9]}
 
-            qualifies = e >= min_edge and n_sig >= settings["min_signals"]
+            usd, n = rec_stake(fair, ask, settings["bankroll"], settings["kelly"], settings["cap"], coef)
+            # A real edge needs a real market: enough contracts at the ask and a sane bid/ask gap.
+            liquid = depth >= max(MIN_DEPTH, n) and (bid is None or ask - bid <= 4)
+            qualifies = e >= min_edge and n_sig >= settings["min_signals"] and liquid
             pid = f"{today}-{ticker}-{side}"
             if qualifies and pid not in picked_today:
                 picked_today.add(pid)
-                usd, n = rec_stake(fair, ask, settings["bankroll"], settings["kelly"], settings["cap"], coef)
                 g = grade(e, min_edge, n_sig)
                 picks_to_add.append([pid, pt_str(now), sport, pt_str(start), game, text, ticker, side, ask,
                                      round(fair, 4), round(e, 2), g, ", ".join(sig), "Engine", n, usd,

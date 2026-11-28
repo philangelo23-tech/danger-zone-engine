@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
 
 NFL = {
     "Arizona Cardinals": ["ARI"], "Atlanta Falcons": ["ATL"], "Baltimore Ravens": ["BAL"],
@@ -54,6 +57,9 @@ MONTHS = {m: i for i, m in enumerate(
     ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)}
 STOP = {"at", "vs", "the", "of", "and", "university", "u", "game", "winner", "will", "win", "wins", "by",
         "over", "under", "points", "point", "runs", "run", "goals", "total", "more", "than"}
+# Words shared by many college names; on their own they prove nothing ("South Alabama" vs "South Dakota St").
+GENERIC = {"state", "south", "north", "east", "west", "central", "northern", "southern", "eastern", "western",
+           "college", "univ", "a", "m", "am", "international", "upstate", "city", "valley", "coast"}
 
 
 def tokens(text: str) -> set[str]:
@@ -123,7 +129,15 @@ def _team_by_code(sport: str, code: str, ev: dict) -> str | None:
 
 
 def _score(text_tokens: set[str], team: str) -> int:
-    return len(text_tokens & tokens(team))
+    return len((text_tokens & tokens(team)) - GENERIC)
+
+
+def same_game_day(day: datetime | None, start: datetime) -> bool:
+    """Kalshi's ticker date is the game's local (US Eastern) date."""
+    if day is None:
+        return True
+    local = start.astimezone(ET).date()
+    return local == day.date() or (local == (day + timedelta(days=1)).date() and start.astimezone(ET).hour < 6)
 
 
 def find_event(sport: str, market: dict, odds_events: list[dict]) -> dict | None:
@@ -137,7 +151,7 @@ def find_event(sport: str, market: dict, odds_events: list[dict]) -> dict | None
             start = datetime.fromisoformat(ev["start"].replace("Z", "+00:00"))
         except (KeyError, ValueError, AttributeError):
             continue
-        if day and abs((start - day).total_seconds()) > 40 * 3600:
+        if not same_game_day(day, start):
             continue
         table = CODES.get(sport)
         if table and codes:

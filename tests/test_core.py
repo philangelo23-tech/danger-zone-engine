@@ -215,3 +215,30 @@ def test_trader_never_double_places_on_conflict():
 
     r = trader.process([pick()], SETTINGS, Dup(), {("T", "YES"): {"ask": 45, "fair": 0.52}}, NOW, budget())
     assert r[0].order_id == "o9" and r[0].status.startswith("Resting") and r[0].avg == 45.0
+
+
+def test_college_generic_words_and_wrong_day_do_not_match():
+    ev = [{"id": "x", "home": "South Dakota St Jackrabbits", "away": "South Alabama Jaguars",
+           "start": "2026-11-28T23:00:00Z", "ml": {}, "pin": {}, "spread": {}, "total": None}]
+    mk = {"ticker": "KXNCAAMBGAME-26NOV30MTSTSDAK-SDAK", "event_ticker": "KXNCAAMBGAME-26NOV30MTSTSDAK",
+          "title": "Montana St. at South Dakota St.", "yes_sub_title": "South Dakota St."}
+    assert matching.match_market("NCAAB", "KXNCAAMBGAME", mk, ev) is None
+    same_day = dict(mk, event_ticker="KXNCAAMBGAME-26NOV28MTSTSDAK", ticker="KXNCAAMBGAME-26NOV28MTSTSDAK-SDAK")
+    assert matching.match_market("NCAAB", "KXNCAAMBGAME", same_day, ev) is None  # Montana St isn't in this game
+
+
+def test_late_et_game_matches_its_ticker_date():
+    ev = odds.summarize(RAW)  # 01:20 UTC Nov 27 = 8:20 PM ET Nov 26
+    mk = {"ticker": "KXNFLGAME-26NOV26KCBUF-KC", "event_ticker": "KXNFLGAME-26NOV26KCBUF"}
+    assert matching.match_market("NFL", "KXNFLGAME", mk, ev)
+    assert matching.match_market("NFL", "KXNFLGAME", dict(mk, event_ticker="KXNFLGAME-26NOV27KCBUF"), ev) is None
+
+
+def test_far_ladder_rungs_are_skipped():
+    from dangerzone import run
+    ev = odds.summarize(RAW)[0]
+    cfg = {"margin_sd": 13.5, "total_sd": 13.5}
+    near = matching.Match(ev, "Buffalo Bills", "Spread", 2.5)
+    far = matching.Match(ev, "Buffalo Bills", "Spread", 7.5)
+    assert run.side_probs(near, {}, cfg, {}, "NFL") is not None
+    assert run.side_probs(far, {}, cfg, {}, "NFL") is None
