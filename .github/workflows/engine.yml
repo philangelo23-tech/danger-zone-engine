@@ -2,10 +2,10 @@ name: Danger Zone engine
 
 on:
   schedule:
-    # Every 30 minutes from 7:07 AM to 8:37 PM Pacific (cron is in UTC; PST = UTC-8).
+    # Every 5 minutes from 7:07 AM to 8:37 PM Pacific (cron is in UTC; PST = UTC-8).
     # This fits GitHub's 2,000 free Actions minutes a month for a private repo.
     # A public repo has unlimited minutes: then you can use "*/15 * * * *".
-    - cron: "7,37 15-23,0-4 * * *"
+    - cron: "*/5 15-23,0-4 * * *"
   workflow_dispatch:
     inputs:
       command:
