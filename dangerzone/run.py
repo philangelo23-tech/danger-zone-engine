@@ -65,6 +65,7 @@ def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict, sport: str = "
     ctx = ctx or {}
     books = pin = rat = None
     line_txt = ""
+    line_num = None
     wx = 0.0
     if m.kind == "Moneyline":
         books = ev["ml"].get(team)
@@ -92,17 +93,41 @@ def side_probs(m, settings: dict, sport_cfg: dict, ratings: dict, sport: str = "
             books = prob_margin_over(m.strike, line, p, sport_cfg["margin_sd"])
         else:
             return None
-        line_txt = f"{line:+g}"
+        line_txt, line_num = f"{line:+g}", line
     else:
         t = ev.get("total")
         if not t or abs(m.strike - t["line"]) > TOTAL_WINDOW.get(sport, 2.0):
             return None
         wx = (ctx.get("wx") or {}).get((ev["home"], ev["away"]), 0.0)
         books = prob_total_over(m.strike, t["line"], t["p"], sport_cfg["total_sd"], shift=wx)
-        line_txt = f"{t['line']:g}"
+        line_txt, line_num = f"{t['line']:g}", t["line"]
     if books is None:
         return None
-    return {"books": books, "pin": pin, "ratings": rat, "line": line_txt, "wx": wx}
+    return {"books": books, "pin": pin, "ratings": rat, "line": line_txt, "line_num": line_num, "wx": wx}
+
+
+def sharp_moved(state: dict, m, probs: dict, side: str) -> bool:
+    ev = m.event
+    if m.kind == "Moneyline":
+        key, cur, need = f"open:ml:{ev['id']}:{m.team}", ev["ml"].get(m.team), 0.03
+    elif m.kind == "Spread":
+        # a more negative line = this team more favored; store as expected margin (-line)
+        key = f"open:sp:{ev['id']}:{m.team}"
+        cur, need = (None if probs.get("line_num") is None else -probs["line_num"]), 1.0
+    else:
+        key, cur, need = f"open:tot:{ev['id']}", probs.get("line_num"), 1.0
+    if cur is None:
+        return False
+    if key not in state:
+        state[key] = json.dumps({"v": round(cur, 4), "s": ev["start"]})
+        return False
+    try:
+        opened = json.loads(state[key])["v"]
+    except (ValueError, KeyError, TypeError):
+        state[key] = json.dumps({"v": round(cur, 4), "s": ev["start"]})
+        return False
+    move = cur - opened
+    return (move if side == "YES" else -move) >= need
 
 
 def contract_text(m, market: dict) -> str:
@@ -280,12 +305,11 @@ def refresh(sheet: Sheet):
             e, side, ask, bid, depth, books_s, rat_s, pin_s, adj, fair = max(cands)
 
             # signals
-            okey = f"open:{ticker}"
-            if okey not in state:
-                state[okey] = f"{probs['books']:.4f}"
+            # Sharp move = the SPORTSBOOK market moved toward this side since the engine first saw
+            # the game (moneyline probability +3 pts, or spread/total line 1+ point). Tracked per
+            # game on the books' own numbers, so changes to our model can't fake a move.
             sig = []
-            move = probs["books"] - float(state[okey])
-            if (move if side == "YES" else -move) >= 0.03:
+            if sharp_moved(state, m, probs, side):
                 sig.append("sharp_move")
             if rat_s is not None and rat_s * 100 - ask >= 3:
                 sig.append("power_rating")
@@ -551,8 +575,16 @@ def settle(sheet: Sheet, k: KalshiClient, state: dict, now: datetime):
 
 
 def prune_state(state: dict, now: datetime):
+    for key in [k for k in state if k.startswith("open:KX")]:  # old per-contract keys (pre v6)
+        state.pop(key, None)
     for key in list(state):
-        if key.startswith(("start:", "last:", "open:", "pin:")):
+        if key.startswith(("open:ml:", "open:sp:", "open:tot:")):
+            try:
+                if now - parse_iso(json.loads(state[key])["s"]) > timedelta(days=3):
+                    state.pop(key, None)
+            except (ValueError, KeyError, TypeError):
+                state.pop(key, None)
+        elif key.startswith(("start:", "last:", "open:", "pin:")):
             t = key.split(":", 1)[1].rsplit(":", 1)[0] if key.startswith(("last:", "pin:")) else key.split(":", 1)[1]
             st = parse_iso(state.get(f"start:{t}", ""))
             if st and now - st > timedelta(days=3):

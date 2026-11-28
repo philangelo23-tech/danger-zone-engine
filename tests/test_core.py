@@ -284,3 +284,20 @@ def test_wind_shift():
     assert weather.total_shift("NFL", 40) == -3.5
     assert weather.total_shift("NBA", 30) == 0
     assert model.prob_total_over(44.5, 44.5, 0.5, 13.5, shift=-2) < 0.5
+
+
+def test_sharp_move_uses_book_lines_not_model_output():
+    from dangerzone import run
+    ev = {"id": "e9", "start": "2026-11-29T18:00:00Z", "ml": {"A": 0.40}}
+    m = matching.Match(ev, "A", "Moneyline", None)
+    st = {}
+    assert run.sharp_moved(st, m, {}, "YES") is False      # first sighting just records
+    ev["ml"]["A"] = 0.44
+    assert run.sharp_moved(st, m, {}, "YES") is True
+    assert run.sharp_moved(st, m, {}, "NO") is False
+    sp = matching.Match(ev, "A", "Spread", 3.5)
+    assert run.sharp_moved(st, sp, {"line_num": -3.0}, "YES") is False
+    assert run.sharp_moved(st, sp, {"line_num": -4.5}, "YES") is True   # A went from -3 to -4.5
+    tot = matching.Match(ev, None, "Total", 44.5)
+    run.sharp_moved(st, tot, {"line_num": 44.0}, "YES")
+    assert run.sharp_moved(st, tot, {"line_num": 42.5}, "NO") is True

@@ -112,7 +112,7 @@ class Sheet:
     def save_state(self, state: dict, keep_days: int = 4):
         now = datetime.now(PT)
         rows = []
-        ladder = ("last:", "start:", "open:", "pin:")
+        ladder = ("last:", "start:", "pin:")
         ordered = sorted(state.items(), key=lambda kv: kv[0].startswith(ladder))  # bookkeeping keys first
         for k, v in ordered:
             if isinstance(v, (dict, list)):
